@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+     https://material.io/develop/android/theming/dark
+    -->
+
+    <!-- TermuxActivity DayNight NoActionBar theme. -->
+    <!-- See https://developer.android.com/training/material/theme.html for how to customize the Material theme. -->
+    <!-- NOTE: Cannot use "Light." since it hides the terminal scrollbar on the default black background. -->
+    <style name="Theme.TermuxActivity.DayNight.NoActionBar" parent="Theme.Material3Expressive.DynamicColors.DayNight.NoActionBar">
+        <!-- Primary brand color. -->
+        <item name="android:windowBackground">?attr/colorSurfaceContainerLow</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_round</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+
+        <!-- Avoid action mode toolbar pushing down terminal content when
+             selecting text on pre-6.0 (non-floating toolbar). -->
+        <item name="android:windowActionModeOverlay">true</item>
+
+        <item name="android:windowTranslucentStatus">false</item>
+        <item name="android:windowTranslucentNavigation">false</item>
+        <item name="android:statusBarColor">?attr/colorSurfaceContainerLow</item>
+        <item name="android:navigationBarColor">?attr/colorSurfaceContainerLow</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+
+        <!-- https://developer.android.com/training/tv/start/start.html#transition-color -->
+        <item name="android:windowAllowReturnTransitionOverlap">true</item>
+        <item name="android:windowAllowEnterTransitionOverlap">true</item>
+
+        <!-- Left drawer. -->
+        <item name="buttonBarButtonStyle">@style/TermuxActivity.Drawer.ButtonBarStyle.Dark</item>
+        <item name="termuxActivityDrawerBackground">?attr/colorSurfaceContainerLow</item>
+        <item name="termuxActivityDrawerImageTint">?attr/colorOnSurface</item>
+
+        <!-- Extra keys colors. -->
+        <item name="extraKeysButtonTextColor">?attr/colorOnSurface</item>
+        <item name="extraKeysButtonActiveTextColor">?attr/colorOnPrimaryContainer</item>
+        <item name="extraKeysButtonBackgroundColor">?attr/colorSurfaceContainerLow</item>
+        <item name="extraKeysButtonActiveBackgroundColor">?attr/colorPrimaryContainer</item>
+    </style>
+
+</resources>
