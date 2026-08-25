@@ -499,7 +499,7 @@ private fun SessionTab(
                         onLongClickLabel = stringResource(R.string.action_session_options),
                         onLongClick = onLongClick,
                     )
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(

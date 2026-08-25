@@ -18,6 +18,39 @@ public class SshProfileStoreTest {
             "oyster@example.com"}, command.getArguments());
     }
 
+    @Test
+    public void buildsCredentialFreeTailscaleCommand() {
+        SshProfile profile = new SshProfile(null, "Server", "server.tailnet.ts.net", 22, "identity");
+        SshProfileStore.SshIdentity identity = new SshProfileStore.SshIdentity(
+            "identity", "Tailscale", "oyster", SshProfileStore.AUTH_TAILSCALE, null);
+
+        SshProfileStore.SshCommand command = SshProfileStore.buildCommand(profile, identity, new File("."));
+
+        Assert.assertArrayEquals(new String[]{"-p", "22", "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "PubkeyAuthentication=no", "-o", "PasswordAuthentication=no", "-o",
+            "KbdInteractiveAuthentication=no", "oyster@server.tailnet.ts.net"}, command.getArguments());
+    }
+
+    @Test
+    public void leavesAuthenticationToOpenSshConfig() {
+        SshProfile profile = new SshProfile(null, "Server", "example.com", 22, "identity");
+        SshProfileStore.SshIdentity identity = new SshProfileStore.SshIdentity(
+            "identity", "Config", "oyster", SshProfileStore.AUTH_OPENSSH, null);
+
+        SshProfileStore.SshCommand command = SshProfileStore.buildCommand(profile, identity, new File("."));
+
+        Assert.assertArrayEquals(new String[]{"-p", "22", "oyster@example.com"}, command.getArguments());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void rejectsNonStandardTailscalePort() {
+        SshProfile profile = new SshProfile(null, "Server", "example.com", 2222, "identity");
+        SshProfileStore.SshIdentity identity = new SshProfileStore.SshIdentity(
+            "identity", "Tailscale", "oyster", SshProfileStore.AUTH_TAILSCALE, null);
+
+        SshProfileStore.buildCommand(profile, identity, new File("."));
+    }
+
     @Test(expected = IllegalArgumentException.class)
     public void rejectsOptionLikeHost() {
         SshProfileStore.buildCommand(new SshProfile(null, null, "-oProxyCommand=bad", "user", 22, null), new File("."));

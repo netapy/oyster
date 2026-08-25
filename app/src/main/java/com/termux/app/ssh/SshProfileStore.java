@@ -30,6 +30,8 @@ public final class SshProfileStore {
     private static final String KEY_IDENTITIES = "identities";
     public static final String AUTH_PRIVATE_KEY = "private_key";
     public static final String AUTH_PASSWORD = "password";
+    public static final String AUTH_TAILSCALE = "tailscale";
+    public static final String AUTH_OPENSSH = "openssh";
     private static final int MAX_KEY_BYTES = 1024 * 1024;
 
     private final SharedPreferences preferences;
@@ -201,8 +203,8 @@ public final class SshProfileStore {
     }
 
     @NonNull
-    private static SshCommand buildCommand(@NonNull SshProfile profile, @NonNull SshIdentity identity,
-                                           @NonNull File keyDirectory) {
+    static SshCommand buildCommand(@NonNull SshProfile profile, @NonNull SshIdentity identity,
+                                   @NonNull File keyDirectory) {
         SshIdentity validIdentity = validateIdentity(identity, keyDirectory);
         List<String> arguments = new ArrayList<>();
         arguments.add("-p");
@@ -212,11 +214,22 @@ public final class SshProfileStore {
             arguments.add(validIdentity.getKeyPath());
             arguments.add("-o");
             arguments.add("IdentitiesOnly=yes");
-        } else {
+        } else if (AUTH_PASSWORD.equals(validIdentity.getAuthType())) {
             arguments.add("-o");
             arguments.add("PreferredAuthentications=password,keyboard-interactive");
             arguments.add("-o");
             arguments.add("PubkeyAuthentication=no");
+        } else if (AUTH_TAILSCALE.equals(validIdentity.getAuthType())) {
+            if (profile.getPort() != 22)
+                throw new IllegalArgumentException("Tailscale SSH uses port 22");
+            arguments.add("-o");
+            arguments.add("StrictHostKeyChecking=accept-new");
+            arguments.add("-o");
+            arguments.add("PubkeyAuthentication=no");
+            arguments.add("-o");
+            arguments.add("PasswordAuthentication=no");
+            arguments.add("-o");
+            arguments.add("KbdInteractiveAuthentication=no");
         }
         arguments.add(validIdentity.getUser() + "@" + profile.getHost());
         return new SshCommand(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/ssh",
@@ -263,7 +276,8 @@ public final class SshProfileStore {
         String name = validateName(identity.getName());
         String user = requireArgument("user", identity.getUser());
         String authType = identity.getAuthType();
-        if (!AUTH_PRIVATE_KEY.equals(authType) && !AUTH_PASSWORD.equals(authType))
+        if (!AUTH_PRIVATE_KEY.equals(authType) && !AUTH_PASSWORD.equals(authType) &&
+            !AUTH_TAILSCALE.equals(authType) && !AUTH_OPENSSH.equals(authType))
             throw new IllegalArgumentException("invalid authentication method");
         String keyPath = trimToNull(identity.getKeyPath());
         if (AUTH_PRIVATE_KEY.equals(authType)) {

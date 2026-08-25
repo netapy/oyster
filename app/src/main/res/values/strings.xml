@@ -309,6 +309,12 @@
     <string name="oyster_ssh_password">Password</string>
     <string name="oyster_ssh_password_summary">Requested securely in the terminal and never stored</string>
     <string name="oyster_ssh_password_each_time">Password each time</string>
+    <string name="oyster_ssh_tailscale">Tailscale SSH</string>
+    <string name="oyster_ssh_tailscale_summary">No key or password; opens check-mode sign-in when required</string>
+    <string name="oyster_ssh_openssh">OpenSSH</string>
+    <string name="oyster_ssh_openssh_summary">Use ~/.ssh/config, agents, certificates and jump hosts</string>
+    <string name="oyster_tailscale_check">Tailscale needs you to sign in</string>
+    <string name="oyster_tailscale_sign_in">Sign in</string>
     <string name="oyster_ssh_select_identity">Select an identity</string>
     <string name="oyster_ssh_missing_identity">Missing identity</string>
     <string name="oyster_ssh_add_identity_first">Add an identity before creating a server.</string>

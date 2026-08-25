@@ -301,6 +301,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
         if (session == null) return;
 
         mActivity.getTerminalView().attachSession(session);
+        mActivity.getTerminalView().requestFocus();
 
         // We call the following even when the session is already being displayed since config may
         // be stale, like current session not selected or scrolled to.

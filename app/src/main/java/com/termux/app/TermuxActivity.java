@@ -87,6 +87,8 @@ import androidx.viewpager.widget.ViewPager;
 
 import com.google.android.material.color.MaterialColors;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
+import com.google.android.material.snackbar.Snackbar;
+import com.termux.shared.interact.ShareUtils;
 import com.termux.shared.shell.ShellUtils;
 import com.termux.shared.termux.data.TermuxUrlUtils;
 import org.json.JSONArray;
@@ -113,6 +115,8 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * A terminal emulator activity.
@@ -232,6 +236,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private final Map<String, Process> mCompanionTunnels = new ConcurrentHashMap<>();
     private final Map<String, List<OysterWebOption>> mPortalSuggestions = new ConcurrentHashMap<>();
     private final Map<String, Long> mLastCompanionDiscovery = new HashMap<>();
+    private final Map<String, String> mLastTailscaleCheck = new HashMap<>();
     private String mLoadedWebSession;
     private Runnable mPendingCompanionDetection;
     private boolean mRestoringSessions;
@@ -253,6 +258,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private static final String ARG_ACTIVITY_RECREATED = "activity_recreated";
 
     private static final String LOG_TAG = "TermuxActivity";
+    private static final String TAILSCALE_LOGIN_PREFIX = "https://login.tailscale.com/a/";
+    private static final Pattern WRAPPED_TAILSCALE_LOGIN = Pattern.compile(
+        "https://login\\.tailscale\\.com/a/[A-Za-z0-9_-]+(?:\\r?\\n[A-Za-z0-9_-]+)*");
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -813,6 +821,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             for (CharSequence url : latestFirst) transcriptUrls.add(url.toString());
         }
 
+        String tailscaleLogin = findTailscaleLogin(transcript, transcriptUrls);
+        if (tailscaleLogin != null) {
+            showTailscaleLogin(session, tailscaleLogin);
+            transcriptUrls.removeIf(url -> url.startsWith(TAILSCALE_LOGIN_PREFIX));
+        }
+
         CompanionTarget saved = mCompanionTargets.get(session.mHandle);
         SshProfile profile = getSshProfile(session);
         if (profile == null) {
@@ -824,6 +838,24 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 mCompanionExecutor.execute(() -> detectRemoteCompanion(session.mHandle, store, profile,
                     saved, transcriptUrls));
         }
+    }
+
+    @Nullable
+    private static String findTailscaleLogin(@Nullable String transcript, @NonNull List<String> urls) {
+        for (String url : urls) {
+            if (url.startsWith(TAILSCALE_LOGIN_PREFIX) && url.length() >= TAILSCALE_LOGIN_PREFIX.length() + 8)
+                return url;
+        }
+        if (transcript == null || !transcript.contains("Tailscale SSH requires an additional check")) return null;
+        Matcher matcher = WRAPPED_TAILSCALE_LOGIN.matcher(transcript);
+        return matcher.find() ? matcher.group().replace("\r", "").replace("\n", "") : null;
+    }
+
+    private void showTailscaleLogin(@NonNull TerminalSession session, @NonNull String url) {
+        if (url.equals(mLastTailscaleCheck.put(session.mHandle, url))) return;
+        Snackbar.make(mTerminalView, R.string.oyster_tailscale_check, Snackbar.LENGTH_INDEFINITE)
+            .setAction(R.string.oyster_tailscale_sign_in, view -> ShareUtils.openUrl(this, url))
+            .show();
     }
 
     private void detectLocalCompanion(String handle, CompanionTarget saved, List<String> transcriptUrls) {

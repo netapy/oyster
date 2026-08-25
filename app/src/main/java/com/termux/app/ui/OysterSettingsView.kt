@@ -7,6 +7,7 @@ import android.os.Looper
 import android.util.AttributeSet
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,8 +25,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.termux.R
 import com.termux.app.ui.theme.OysterTheme
@@ -454,11 +459,8 @@ class OysterSettingsView @JvmOverloads constructor(
         sshIdentities.forEach { identity ->
             SshItem(
                 title = identity.displayName,
-                summary = "${identity.user} • " + stringResource(
-                    if (identity.authType == SshProfileStore.AUTH_PRIVATE_KEY)
-                        R.string.oyster_ssh_private_key else R.string.oyster_ssh_password_each_time,
-                ),
-                icon = if (identity.authType == SshProfileStore.AUTH_PRIVATE_KEY) Icons.Filled.Key else Icons.Filled.Password,
+                summary = "${identity.user} • " + stringResource(authLabel(identity.authType)),
+                icon = authIcon(identity.authType),
             ) { openIdentityEditor(identity) }
         }
         SettingsRow(stringResource(R.string.oyster_add_ssh_identity)) { openIdentityEditor(null) }
@@ -469,7 +471,7 @@ class OysterSettingsView @JvmOverloads constructor(
             SshItem(
                 profile.displayName,
                 "${identity?.displayName ?: stringResource(R.string.oyster_ssh_missing_identity)} • ${profile.host}:${profile.port}",
-                Icons.Filled.Cloud,
+                identity?.let { authIcon(it.authType) } ?: Icons.Filled.Cloud,
             ) {
                 openSshEditor(profile)
             }
@@ -541,6 +543,15 @@ class OysterSettingsView @JvmOverloads constructor(
         sshError = null
     }
 
+    private fun selectIdentityAuthType(authType: String) {
+        identityAuthType = authType
+        if (authType == SshProfileStore.AUTH_PRIVATE_KEY) return
+        identityKeyText = ""
+        pasteKeyVisible = false
+        pendingSshKeyPath?.let(sshStore::deleteImportedKey)
+        pendingSshKeyPath = null
+    }
+
     private fun deleteSshProfile() {
         val profile = editingSsh ?: return
         runCatching {
@@ -582,8 +593,11 @@ class OysterSettingsView @JvmOverloads constructor(
                         singleLine = true, label = { Text(stringResource(R.string.oyster_ssh_name)) })
                     OutlinedTextField(sshHost, { sshHost = it }, modifier = fieldModifier, shape = fieldShape,
                         singleLine = true, label = { Text(stringResource(R.string.oyster_ssh_host)) })
+                    val tailscale = sshIdentityId?.let(sshStore::getIdentity)?.authType ==
+                        SshProfileStore.AUTH_TAILSCALE
                     OutlinedTextField(sshPort, { sshPort = it.filter(Char::isDigit) }, modifier = fieldModifier,
-                        shape = fieldShape, singleLine = true, label = { Text(stringResource(R.string.oyster_ssh_port)) })
+                        enabled = !tailscale, shape = fieldShape, singleLine = true,
+                        label = { Text(stringResource(R.string.oyster_ssh_port)) })
                     Text(
                         stringResource(R.string.oyster_ssh_identity),
                         modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
@@ -593,7 +607,10 @@ class OysterSettingsView @JvmOverloads constructor(
                     sshIdentities.forEach { identity ->
                         val selected = sshIdentityId == identity.id
                         Surface(
-                            onClick = { sshIdentityId = identity.id },
+                            onClick = {
+                                sshIdentityId = identity.id
+                                if (identity.authType == SshProfileStore.AUTH_TAILSCALE) sshPort = "22"
+                            },
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             shape = RoundedCornerShape(16.dp),
                             color = if (selected) MaterialTheme.colorScheme.secondaryContainer
@@ -606,7 +623,9 @@ class OysterSettingsView @JvmOverloads constructor(
                         ) {
                             ListItem(
                                 headlineContent = { Text(identity.displayName) },
-                                supportingContent = { Text(identity.user) },
+                                supportingContent = {
+                                    Text("${identity.user} • " + stringResource(authLabel(identity.authType)))
+                                },
                                 leadingContent = { RadioButton(selected = selected, onClick = null) },
                                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                             )
@@ -655,28 +674,50 @@ class OysterSettingsView @JvmOverloads constructor(
                         singleLine = true, label = { Text(stringResource(R.string.oyster_ssh_user)) })
                     Text(
                         stringResource(R.string.oyster_ssh_authentication),
-                        modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
+                        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                     )
-                    AuthMethodRow(
-                        title = stringResource(R.string.oyster_ssh_private_key),
-                        summary = stringResource(R.string.oyster_ssh_private_key_summary),
-                        selected = identityAuthType == SshProfileStore.AUTH_PRIVATE_KEY,
-                        icon = Icons.Filled.Key,
-                    ) { identityAuthType = SshProfileStore.AUTH_PRIVATE_KEY }
-                    AuthMethodRow(
-                        title = stringResource(R.string.oyster_ssh_password),
-                        summary = stringResource(R.string.oyster_ssh_password_summary),
-                        selected = identityAuthType == SshProfileStore.AUTH_PASSWORD,
-                        icon = Icons.Filled.Password,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        identityAuthType = SshProfileStore.AUTH_PASSWORD
-                        identityKeyText = ""
-                        pasteKeyVisible = false
-                        pendingSshKeyPath?.let(sshStore::deleteImportedKey)
-                        pendingSshKeyPath = null
+                        AuthMethodChip(
+                            title = stringResource(R.string.oyster_ssh_tailscale),
+                            selected = identityAuthType == SshProfileStore.AUTH_TAILSCALE,
+                            icon = Icons.Filled.VpnKey,
+                            modifier = Modifier.weight(1f),
+                        ) { selectIdentityAuthType(SshProfileStore.AUTH_TAILSCALE) }
+                        AuthMethodChip(
+                            title = stringResource(R.string.oyster_ssh_private_key),
+                            selected = identityAuthType == SshProfileStore.AUTH_PRIVATE_KEY,
+                            icon = Icons.Filled.Key,
+                            modifier = Modifier.weight(1f),
+                        ) { selectIdentityAuthType(SshProfileStore.AUTH_PRIVATE_KEY) }
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AuthMethodChip(
+                            title = stringResource(R.string.oyster_ssh_password),
+                            selected = identityAuthType == SshProfileStore.AUTH_PASSWORD,
+                            icon = Icons.Filled.Password,
+                            modifier = Modifier.weight(1f),
+                        ) { selectIdentityAuthType(SshProfileStore.AUTH_PASSWORD) }
+                        AuthMethodChip(
+                            title = stringResource(R.string.oyster_ssh_openssh),
+                            selected = identityAuthType == SshProfileStore.AUTH_OPENSSH,
+                            icon = Icons.Filled.Terminal,
+                            modifier = Modifier.weight(1f),
+                        ) { selectIdentityAuthType(SshProfileStore.AUTH_OPENSSH) }
+                    }
+                    Text(
+                        stringResource(authSummary(identityAuthType)),
+                        modifier = Modifier.padding(top = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     if (identityAuthType == SshProfileStore.AUTH_PRIVATE_KEY) {
                         Row {
                             TextButton(onClick = { importSshKeyListener?.run() }, enabled = !sshImporting) {
@@ -728,7 +769,7 @@ class OysterSettingsView @JvmOverloads constructor(
                         val committedKeyPath = pendingSshKeyPath
                         pendingSshKeyPath = null
                         if ((committedKeyPath != null || removeCommittedIdentityKeyOnSave ||
-                                identityAuthType == SshProfileStore.AUTH_PASSWORD) &&
+                                identityAuthType != SshProfileStore.AUTH_PRIVATE_KEY) &&
                             oldKeyPath != null && oldKeyPath != committedKeyPath &&
                             !sshStore.deleteImportedKey(oldKeyPath)) {
                             removeCommittedIdentityKeyOnSave = true
@@ -860,32 +901,46 @@ private fun SshItem(title: String, summary: String, icon: ImageVector, onClick: 
 }
 
 @Composable
-private fun AuthMethodRow(
+private fun AuthMethodChip(
     title: String,
-    summary: String,
     selected: Boolean,
     icon: ImageVector,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    Surface(
+    FilterChip(
+        selected = selected,
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer
-            else MaterialTheme.colorScheme.surfaceContainerHigh,
+        label = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.padding(1.dp)) },
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(
-            if (selected) 2.dp else 1.dp,
+            1.dp,
             if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
         ),
-    ) {
-        ListItem(
-            headlineContent = { Text(title) },
-            supportingContent = { Text(summary) },
-            leadingContent = { Icon(icon, contentDescription = null) },
-            trailingContent = { RadioButton(selected = selected, onClick = null) },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        )
-    }
+    )
+}
+
+private fun authSummary(authType: String) = when (authType) {
+    SshProfileStore.AUTH_PRIVATE_KEY -> R.string.oyster_ssh_private_key_summary
+    SshProfileStore.AUTH_PASSWORD -> R.string.oyster_ssh_password_summary
+    SshProfileStore.AUTH_TAILSCALE -> R.string.oyster_ssh_tailscale_summary
+    else -> R.string.oyster_ssh_openssh_summary
+}
+
+private fun authLabel(authType: String) = when (authType) {
+    SshProfileStore.AUTH_PRIVATE_KEY -> R.string.oyster_ssh_private_key
+    SshProfileStore.AUTH_PASSWORD -> R.string.oyster_ssh_password_each_time
+    SshProfileStore.AUTH_TAILSCALE -> R.string.oyster_ssh_tailscale
+    else -> R.string.oyster_ssh_openssh
+}
+
+private fun authIcon(authType: String) = when (authType) {
+    SshProfileStore.AUTH_PRIVATE_KEY -> Icons.Filled.Key
+    SshProfileStore.AUTH_PASSWORD -> Icons.Filled.Password
+    SshProfileStore.AUTH_TAILSCALE -> Icons.Filled.VpnKey
+    else -> Icons.Filled.Terminal
 }
 
 @Composable
