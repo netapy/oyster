@@ -866,9 +866,28 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         SshProfile profile = remote ? getSshProfile(session) : null;
         if (remote && profile == null) return;
         mCompanionExecutor.execute(() -> {
-            if (runHerdrCommand(store, profile, area, "focus", id) != null)
+            if (runHerdrCommand(store, profile, area, "focus", id) != null) {
                 loadHerdrState(session.mHandle, store, profile);
+                mCompanionHandler.post(() -> enterHerdrIfAtPrompt(session.mHandle));
+            }
         });
+    }
+
+    /**
+     * Show the focused Herdr tab in the same terminal body. When the user is already
+     * inside Herdr (alternate screen active) the background focus above already moved
+     * their view, so there is nothing to type. Otherwise attach by running {@code herdr}
+     * in the current shell, exactly as if the user had typed it.
+     */
+    private void enterHerdrIfAtPrompt(String handle) {
+        TerminalSession current = getCurrentSession();
+        if (current == null || !handle.equals(current.mHandle) || !current.isRunning()) return;
+        if (current.getEmulator().isAlternateBufferActive()) return;
+        // Paste the text and submit with a real Enter keypress: a trailing newline inside the
+        // paste would stay literal when the shell uses bracketed paste (e.g. fish), so Enter
+        // must be sent outside the paste markers.
+        current.getEmulator().paste("herdr");
+        current.writeCodePoint(false, '\r');
     }
 
     private void loadHerdrState(String handle, @Nullable SshProfileStore store,
