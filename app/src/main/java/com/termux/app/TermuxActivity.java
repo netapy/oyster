@@ -246,9 +246,14 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private Runnable mPendingCompanionDetection;
     private Runnable mPendingHerdrDetection;
     private Runnable mPendingHerdrEventRefresh;
+    private String mPendingHerdrFocusHandle;
+    private String mPendingHerdrFocusWs;
+    private String mPendingHerdrFocusTab;
+    private Runnable mPendingHerdrFocusApply;
     private Process mHerdrEventProcess;
     private String mHerdrEventHandle;
     private String mHerdrEventPanes;
+    private final Map<String, String> mHerdrPaneTabs = new HashMap<>();
     private volatile String mHerdrTargetHandle;
     private boolean mRestoringSessions;
 
@@ -835,9 +840,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (!mIsVisible || session != getCurrentSession() || mTermuxService == null) return;
         long now = android.os.SystemClock.elapsedRealtime();
         Long last = mLastHerdrDiscovery.get(session.mHandle);
-        if (!force && last != null && now - last < 2500) {
+        // While the event stream is alive, focus and status arrive as deltas; snapshots are
+        // only a slow safety net instead of a 2.5 s poll (which spams SSH while the TUI redraws).
+        long throttle = isHerdrStreaming(session.mHandle) ? 15000 : 2500;
+        if (!force && last != null && now - last < throttle) {
             mPendingHerdrDetection = () -> detectHerdr(session, false);
-            mCompanionHandler.postDelayed(mPendingHerdrDetection, 2500 - (now - last));
+            mCompanionHandler.postDelayed(mPendingHerdrDetection, throttle - (now - last));
             return;
         }
         mLastHerdrDiscovery.put(session.mHandle, now);
@@ -933,12 +941,20 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                     item.optString("agent_status", "unknown")));
             }
             ArrayList<String> paneIds = new ArrayList<>();
+            Map<String, String> paneTabs = new HashMap<>();
             for (int i = 0; i < paneJson.length(); i++) {
                 JSONObject item = paneJson.optJSONObject(i);
-                if (item != null && !item.optString("pane_id", "").isEmpty())
+                if (item != null && !item.optString("pane_id", "").isEmpty()) {
                     paneIds.add(item.optString("pane_id"));
+                    String tab = item.optString("tab_id", "");
+                    if (!tab.isEmpty()) paneTabs.put(item.optString("pane_id"), tab);
+                }
             }
             if (workspaces.isEmpty()) throw new IllegalArgumentException("Empty Herdr session");
+            synchronized (this) {
+                mHerdrPaneTabs.clear();
+                mHerdrPaneTabs.putAll(paneTabs);
+            }
             if (profile != null) startHerdrEvents(handle, store, profile, paneIds);
             mCompanionHandler.post(() -> {
                 TerminalSession current = getCurrentSession();
@@ -994,7 +1010,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             JSONArray subscriptions = new JSONArray();
             String[] eventTypes = {"workspace.created", "workspace.updated", "workspace.renamed",
                 "workspace.closed", "workspace.focused", "tab.created", "tab.closed", "tab.focused",
-                "tab.renamed", "tab.moved", "pane.updated", "pane.exited", "pane.agent_detected",
+                "tab.renamed", "tab.moved", "pane.exited", "pane.agent_detected",
                 "pane.created", "pane.closed"};
             for (String type : eventTypes) subscriptions.put(new JSONObject().put("type", type));
             for (String paneId : paneIds) subscriptions.put(new JSONObject()
@@ -1023,7 +1039,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                     else Logger.logWarn(LOG_TAG, "Herdr event bridge: " + line);
                     continue;
                 }
-                scheduleHerdrEventRefresh(handle);
+                handleHerdrEvent(handle, line);
             }
         } catch (Exception ignored) {
         } finally {
@@ -1036,6 +1052,87 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 }
             }
         }
+    }
+
+    /**
+     * Apply one event line directly: focus and agent-status deltas update the bar instantly
+     * with no process to spawn, so the bar tracks rapid focus flips instead of lagging one
+     * SSH snapshot behind. Only structural changes (create/close/rename/move) fall back to
+     * a debounced snapshot; routine pane output noise is ignored on purpose.
+     */
+    private void handleHerdrEvent(String handle, String line) {
+        try {
+            JSONObject envelope = new JSONObject(line);
+            JSONObject data = envelope.optJSONObject("data");
+            if (data == null) data = envelope;
+            String kind = envelope.optString("event", "");
+            if (kind.isEmpty()) kind = data.optString("type", "");
+            kind = kind.replace('.', '_');
+            switch (kind) {
+                case "workspace_focused": {
+                    String workspaceId = data.optString("workspace_id", "");
+                    if (!workspaceId.isEmpty()) postHerdrFocus(handle, workspaceId, "");
+                    return;
+                }
+                case "tab_focused": {
+                    String workspaceId = data.optString("workspace_id", "");
+                    String tabId = data.optString("tab_id", "");
+                    if (!tabId.isEmpty()) postHerdrFocus(handle, workspaceId, tabId);
+                    return;
+                }
+                case "pane_agent_status_changed": {
+                    String paneId = data.optString("pane_id", "");
+                    String status = data.optString("agent_status", "");
+                    String tabId;
+                    synchronized (this) {
+                        tabId = mHerdrPaneTabs.get(paneId);
+                    }
+                    if (!paneId.isEmpty() && !status.isEmpty() && tabId != null)
+                        postHerdrPaneStatus(handle, tabId, status);
+                    return;
+                }
+                default: {
+                    if (kind.contains("created") || kind.contains("closed")
+                        || kind.contains("renamed") || kind.contains("moved"))
+                        scheduleHerdrEventRefresh(handle);
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void postHerdrFocus(String handle, String workspaceId, String tabId) {
+        mCompanionHandler.post(() -> {
+            // Focus storms (agents driving Herdr flip tabs many times a second) converge here:
+            // keep only the latest and render it once per beat instead of flickering.
+            mPendingHerdrFocusHandle = handle;
+            mPendingHerdrFocusWs = workspaceId;
+            mPendingHerdrFocusTab = tabId;
+            if (mPendingHerdrFocusApply != null) return;
+            mPendingHerdrFocusApply = () -> {
+                mPendingHerdrFocusApply = null;
+                TerminalSession focused = getCurrentSession();
+                if (focused == null || !mPendingHerdrFocusHandle.equals(focused.mHandle)
+                    || mHerdrBar == null) return;
+                if (!mHerdrBar.updateFocus(mPendingHerdrFocusWs, mPendingHerdrFocusTab))
+                    scheduleHerdrEventRefresh(mPendingHerdrFocusHandle);
+            };
+            mCompanionHandler.postDelayed(mPendingHerdrFocusApply, 300);
+        });
+    }
+
+    private void postHerdrPaneStatus(String handle, String tabId, String status) {
+        mCompanionHandler.post(() -> {
+            TerminalSession current = getCurrentSession();
+            if (current == null || !handle.equals(current.mHandle) || mHerdrBar == null) return;
+            if (!mHerdrBar.updateTabStatus(tabId, status)) scheduleHerdrEventRefresh(handle);
+        });
+    }
+
+    private synchronized boolean isHerdrStreaming(String handle) {
+        return mHerdrEventProcess != null && handle.equals(mHerdrEventHandle)
+            && !hasExited(mHerdrEventProcess);
     }
 
     private void scheduleHerdrEventRefresh(String handle) {
@@ -1055,6 +1152,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         mHerdrEventProcess = null;
         mHerdrEventHandle = null;
         mHerdrEventPanes = null;
+        mHerdrPaneTabs.clear();
         if (process != null) process.destroy();
     }
 

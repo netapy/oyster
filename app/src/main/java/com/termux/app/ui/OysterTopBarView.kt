@@ -331,6 +331,22 @@ class OysterHerdrBar @JvmOverloads constructor(
         visibility = View.GONE
     }
 
+    /** Apply a focus event without a full reload. Returns false when the ids are unknown. */
+    fun updateFocus(workspaceId: String, tabId: String): Boolean {
+        if (workspaces.none { it.id == workspaceId }) return false
+        selectedWorkspaceId = workspaceId
+        if (tabId.isNotEmpty() && tabs.any { it.id == tabId }) selectedTabId = tabId
+        return true
+    }
+
+    /** Apply an agent-status event to one tab. Returns false when the tab is unknown. */
+    fun updateTabStatus(tabId: String, status: String): Boolean {
+        val index = tabs.indexOfFirst { it.id == tabId }
+        if (index < 0) return false
+        tabs[index] = tabs[index].copy(status = status)
+        return true
+    }
+
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     override fun Content() {
