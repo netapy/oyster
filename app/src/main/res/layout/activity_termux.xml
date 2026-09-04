@@ -22,7 +22,13 @@
             <com.termux.app.ui.OysterTopBarView
                 android:id="@+id/terminal_top_bar"
                 android:layout_width="match_parent"
-                android:layout_height="56dp" />
+                android:layout_height="52dp" />
+
+            <com.termux.app.ui.OysterHerdrBar
+                android:id="@+id/oyster_herdr_bar"
+                android:layout_width="match_parent"
+                android:layout_height="36dp"
+                android:visibility="gone" />
 
             <com.google.android.material.card.MaterialCardView
                 android:id="@+id/terminal_body"
@@ -71,7 +77,7 @@
                 android:id="@+id/terminal_toolbar_view_pager"
                 android:visibility="gone"
                 android:layout_width="match_parent"
-                android:layout_height="56dp"
+                android:layout_height="48dp"
                 android:background="@android:color/transparent" />
 
         </LinearLayout>

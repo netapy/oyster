@@ -5,8 +5,12 @@ import android.content.res.Configuration
 import android.util.AttributeSet
 import android.view.View
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
@@ -79,6 +84,20 @@ data class OysterRecentSession(
     val kind: String,
 )
 
+data class OysterHerdrWorkspaceItem(
+    val id: String,
+    val label: String,
+    val status: String,
+    val activeTabId: String,
+)
+
+data class OysterHerdrTabItem(
+    val id: String,
+    val workspaceId: String,
+    val label: String,
+    val status: String,
+)
+
 @Composable
 internal fun localDeviceIcon() = LocalConfiguration.current.let { configuration ->
     when {
@@ -111,6 +130,10 @@ fun interface OnSettingsClickListener {
 
 fun interface OnRecentSessionListener {
     fun onRecentSession(index: Int)
+}
+
+fun interface OnHerdrItemSelectedListener {
+    fun onHerdrItemSelected(id: String)
 }
 
 /**
@@ -182,7 +205,7 @@ class OysterTopBarView @JvmOverloads constructor(
                 color = edgeColor,
             ) {
                 Row(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxSize().padding(start = 4.dp, end = 4.dp, top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = { settingsClickListener?.onSettingsClick() }) {
@@ -261,6 +284,206 @@ class OysterTopBarView @JvmOverloads constructor(
             }
         }
     }
+}
+
+/** Compact Herdr navigation shown only while the current target exposes a running session. */
+class OysterHerdrBar @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0,
+) : AbstractComposeView(context, attrs, defStyleAttr) {
+
+    private val workspaces = mutableStateListOf<OysterHerdrWorkspaceItem>()
+    private val tabs = mutableStateListOf<OysterHerdrTabItem>()
+    private var selectedWorkspaceId by mutableStateOf("")
+    private var selectedTabId by mutableStateOf("")
+    private var workspaceMenuExpanded by mutableStateOf(false)
+    private var workspaceSelectedListener: OnHerdrItemSelectedListener? = null
+    private var tabSelectedListener: OnHerdrItemSelectedListener? = null
+
+    init { visibility = View.GONE }
+
+    fun setOnWorkspaceSelectedListener(listener: OnHerdrItemSelectedListener) {
+        workspaceSelectedListener = listener
+    }
+
+    fun setOnTabSelectedListener(listener: OnHerdrItemSelectedListener) {
+        tabSelectedListener = listener
+    }
+
+    fun show(
+        workspaceItems: List<OysterHerdrWorkspaceItem>,
+        tabItems: List<OysterHerdrTabItem>,
+        workspaceId: String,
+        tabId: String,
+    ) {
+        workspaces.clear()
+        workspaces.addAll(workspaceItems)
+        tabs.clear()
+        tabs.addAll(tabItems)
+        selectedWorkspaceId = workspaceId
+        selectedTabId = tabId
+        visibility = if (workspaces.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    fun hide() {
+        workspaceMenuExpanded = false
+        visibility = View.GONE
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    override fun Content() {
+        OysterTheme {
+            val tabScrollState = rememberScrollState()
+            val edgeColor = if (isSystemInDarkTheme()) MaterialTheme.colorScheme.surfaceContainerLowest
+                else MaterialTheme.colorScheme.surfaceContainer
+            val currentWorkspace = workspaces.firstOrNull { it.id == selectedWorkspaceId }
+                ?: workspaces.firstOrNull()
+            val visibleTabs = tabs.filter { it.workspaceId == currentWorkspace?.id }
+            val selectedTabIndex = visibleTabs.indexOfFirst { it.id == selectedTabId }.coerceAtLeast(0)
+
+            Surface(modifier = Modifier.fillMaxSize(), color = edgeColor) {
+                Row(
+                    modifier = Modifier.fillMaxSize().padding(start = 10.dp, end = 10.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box {
+                        Surface(
+                            modifier = Modifier.height(32.dp).widthIn(max = 116.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Row(
+                                modifier = Modifier.clickable { workspaceMenuExpanded = true }
+                                    .padding(start = 9.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                HerdrStatusDot(currentWorkspace?.status ?: "unknown")
+                                Text(
+                                    currentWorkspace?.label ?: "Herdr",
+                                    modifier = Modifier.padding(start = 6.dp).weight(1f),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(Icons.Filled.ArrowDropDown, contentDescription = null,
+                                    modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = workspaceMenuExpanded,
+                            onDismissRequest = { workspaceMenuExpanded = false },
+                            shape = RoundedCornerShape(20.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            workspaces.forEach { workspace ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(workspace.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    },
+                                    leadingIcon = { HerdrStatusDot(workspace.status) },
+                                    onClick = {
+                                        workspaceMenuExpanded = false
+                                        selectedWorkspaceId = workspace.id
+                                        selectedTabId = workspace.activeTabId
+                                        workspaceSelectedListener?.onHerdrItemSelected(workspace.id)
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    if (visibleTabs.isNotEmpty()) {
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(start = 4.dp)) {
+                            PrimaryScrollableTabRow(
+                                selectedTabIndex = selectedTabIndex.coerceAtMost(visibleTabs.lastIndex),
+                                scrollState = tabScrollState,
+                                modifier = Modifier.fillMaxSize(),
+                                containerColor = edgeColor,
+                                edgePadding = 0.dp,
+                                minTabWidth = 44.dp,
+                                indicator = {},
+                                divider = {},
+                            ) {
+                                visibleTabs.forEach { tab ->
+                                    HerdrTab(
+                                        tab = tab,
+                                        selected = tab.id == selectedTabId,
+                                        onClick = {
+                                            selectedTabId = tab.id
+                                            tabSelectedListener?.onHerdrItemSelected(tab.id)
+                                        },
+                                    )
+                                }
+                            }
+                            ScrollEdgeFade(
+                                start = true,
+                                visible = tabScrollState.canScrollBackward,
+                                color = edgeColor,
+                                modifier = Modifier.align(Alignment.CenterStart),
+                            )
+                            ScrollEdgeFade(
+                                start = false,
+                                visible = tabScrollState.canScrollForward,
+                                color = edgeColor,
+                                modifier = Modifier.align(Alignment.CenterEnd),
+                            )
+                        }
+                    } else {
+                        Box(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HerdrTab(tab: OysterHerdrTabItem, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Tab(selected = selected, onClick = onClick, modifier = Modifier.height(32.dp)) {
+        Surface(
+            modifier = Modifier.height(32.dp)
+                .alpha(if (selected) 1f else .72f)
+                .border(
+                    1.dp,
+                    if (selected) MaterialTheme.colorScheme.outlineVariant else Color.Transparent,
+                    shape,
+                ),
+            shape = shape,
+            color = if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .72f)
+                else Color.Transparent,
+        ) {
+            Row(
+                modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HerdrStatusDot(tab.status)
+                Text(
+                    tab.label,
+                    modifier = Modifier.padding(start = 5.dp).widthIn(max = 100.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HerdrStatusDot(status: String) {
+    val color = when (status) {
+        "blocked" -> MaterialTheme.colorScheme.error
+        "working" -> MaterialTheme.colorScheme.primary
+        "done" -> MaterialTheme.colorScheme.tertiary
+        "idle" -> MaterialTheme.colorScheme.outline
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    Box(Modifier.size(7.dp).background(color, CircleShape))
 }
 
 /** Full-body new-session state; it deliberately does not create a tab until a choice is made. */

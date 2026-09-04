@@ -41,6 +41,9 @@ import com.termux.app.terminal.TermuxActivityRootView;
 import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
 import com.termux.app.terminal.io.TermuxTerminalExtraKeys;
 import com.termux.app.ui.OysterExtraKeysBar;
+import com.termux.app.ui.OysterHerdrBar;
+import com.termux.app.ui.OysterHerdrTabItem;
+import com.termux.app.ui.OysterHerdrWorkspaceItem;
 import com.termux.app.ui.OysterRecentSession;
 import com.termux.app.ui.OysterSessionItem;
 import com.termux.app.ui.OysterSessionPickerView;
@@ -226,6 +229,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private float mTerminalToolbarDefaultHeight;
 
     private OysterTopBarView mSessionTabs;
+    private OysterHerdrBar mHerdrBar;
     private OysterSessionPickerView mSessionPicker;
     private OysterFileExplorerView mFileExplorer;
     private WebView mWebView;
@@ -236,9 +240,16 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private final Map<String, Process> mCompanionTunnels = new ConcurrentHashMap<>();
     private final Map<String, List<OysterWebOption>> mPortalSuggestions = new ConcurrentHashMap<>();
     private final Map<String, Long> mLastCompanionDiscovery = new HashMap<>();
+    private final Map<String, Long> mLastHerdrDiscovery = new HashMap<>();
     private final Map<String, String> mLastTailscaleCheck = new HashMap<>();
     private String mLoadedWebSession;
     private Runnable mPendingCompanionDetection;
+    private Runnable mPendingHerdrDetection;
+    private Runnable mPendingHerdrEventRefresh;
+    private Process mHerdrEventProcess;
+    private String mHerdrEventHandle;
+    private String mHerdrEventPanes;
+    private volatile String mHerdrTargetHandle;
     private boolean mRestoringSessions;
 
 
@@ -427,6 +438,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         if (mPendingCompanionDetection != null)
             mCompanionHandler.removeCallbacks(mPendingCompanionDetection);
+        if (mPendingHerdrDetection != null)
+            mCompanionHandler.removeCallbacks(mPendingHerdrDetection);
+        if (mPendingHerdrEventRefresh != null)
+            mCompanionHandler.removeCallbacks(mPendingHerdrEventRefresh);
+        mHerdrTargetHandle = null;
+        stopHerdrEvents();
         for (Process tunnel : mCompanionTunnels.values()) tunnel.destroy();
         mCompanionTunnels.clear();
         mCompanionExecutor.shutdownNow();
@@ -771,8 +788,13 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mWebView != null) mWebView.setVisibility(View.GONE);
         if (mWebProgress != null) mWebProgress.setVisibility(View.GONE);
         if (mTerminalView != null) mTerminalView.setVisibility(View.VISIBLE);
+        mHerdrTargetHandle = session == null ? null : session.mHandle;
+        stopHerdrEvents();
+        if (mHerdrBar != null) mHerdrBar.hide();
         syncCompanionChrome();
         if (session == null) return;
+
+        scheduleHerdrDetection(session, true);
 
         CompanionTarget target = mCompanionTargets.get(session.mHandle);
         if (target == null) {
@@ -791,6 +813,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     public void onTerminalTextChanged(@NonNull TerminalSession session) {
         if (session != getCurrentSession()) return;
+        scheduleHerdrDetection(session, false);
         scheduleCompanionDetection(session, false);
     }
 
@@ -799,6 +822,221 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             mCompanionHandler.removeCallbacks(mPendingCompanionDetection);
         mPendingCompanionDetection = () -> detectCompanion(session, immediate);
         mCompanionHandler.postDelayed(mPendingCompanionDetection, immediate ? 0 : 750);
+    }
+
+    private void scheduleHerdrDetection(TerminalSession session, boolean immediate) {
+        if (mPendingHerdrDetection != null)
+            mCompanionHandler.removeCallbacks(mPendingHerdrDetection);
+        mPendingHerdrDetection = () -> detectHerdr(session, immediate);
+        mCompanionHandler.postDelayed(mPendingHerdrDetection, immediate ? 0 : 500);
+    }
+
+    private void detectHerdr(TerminalSession session, boolean force) {
+        if (!mIsVisible || session != getCurrentSession() || mTermuxService == null) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        Long last = mLastHerdrDiscovery.get(session.mHandle);
+        if (!force && last != null && now - last < 2500) {
+            mPendingHerdrDetection = () -> detectHerdr(session, false);
+            mCompanionHandler.postDelayed(mPendingHerdrDetection, 2500 - (now - last));
+            return;
+        }
+        mLastHerdrDiscovery.put(session.mHandle, now);
+
+        TermuxSession termuxSession = mTermuxService.getTermuxSessionForTerminalSession(session);
+        boolean remote = termuxSession != null &&
+            (TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/ssh")
+                .equals(termuxSession.getExecutionCommand().executable);
+        SshProfileStore store = remote ? new SshProfileStore(this) : null;
+        SshProfile profile = remote ? getSshProfile(session) : null;
+        if (remote && profile == null) {
+            hideHerdr(session.mHandle);
+            return;
+        }
+        mCompanionExecutor.execute(() -> loadHerdrState(session.mHandle, store, profile));
+    }
+
+    private void focusHerdr(String area, String id) {
+        TerminalSession session = getCurrentSession();
+        if (session == null || mTermuxService == null) return;
+        TermuxSession termuxSession = mTermuxService.getTermuxSessionForTerminalSession(session);
+        boolean remote = termuxSession != null &&
+            (TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/ssh")
+                .equals(termuxSession.getExecutionCommand().executable);
+        SshProfileStore store = remote ? new SshProfileStore(this) : null;
+        SshProfile profile = remote ? getSshProfile(session) : null;
+        if (remote && profile == null) return;
+        mCompanionExecutor.execute(() -> {
+            if (runHerdrCommand(store, profile, area, "focus", id) != null)
+                loadHerdrState(session.mHandle, store, profile);
+        });
+    }
+
+    private void loadHerdrState(String handle, @Nullable SshProfileStore store,
+                                @Nullable SshProfile profile) {
+        String output = runHerdrCommand(store, profile, "api", "snapshot");
+        if (output == null) {
+            hideHerdr(handle);
+            return;
+        }
+        try {
+            JSONObject result = new JSONObject(output).optJSONObject("result");
+            JSONObject snapshot = result == null ? null : result.optJSONObject("snapshot");
+            if (snapshot == null) throw new IllegalArgumentException("Missing Herdr snapshot");
+            String workspaceId = snapshot.optString("focused_workspace_id", "");
+            String tabId = snapshot.optString("focused_tab_id", "");
+            JSONArray workspaceJson = snapshot.optJSONArray("workspaces");
+            JSONArray tabJson = snapshot.optJSONArray("tabs");
+            JSONArray paneJson = snapshot.optJSONArray("panes");
+            if (workspaceJson == null || tabJson == null || paneJson == null)
+                throw new IllegalArgumentException("Missing Herdr tabs");
+
+            ArrayList<OysterHerdrWorkspaceItem> workspaces = new ArrayList<>();
+            for (int i = 0; i < workspaceJson.length(); i++) {
+                JSONObject item = workspaceJson.optJSONObject(i);
+                if (item == null) continue;
+                String id = item.optString("workspace_id", "");
+                if (id.isEmpty()) continue;
+                String label = item.optString("label", "").trim();
+                if (label.isEmpty()) label = Integer.toString(item.optInt("number", i + 1));
+                workspaces.add(new OysterHerdrWorkspaceItem(id, label,
+                    item.optString("agent_status", "unknown"), item.optString("active_tab_id", "")));
+            }
+            ArrayList<OysterHerdrTabItem> tabs = new ArrayList<>();
+            for (int i = 0; i < tabJson.length(); i++) {
+                JSONObject item = tabJson.optJSONObject(i);
+                if (item == null) continue;
+                String id = item.optString("tab_id", "");
+                String owner = item.optString("workspace_id", "");
+                if (id.isEmpty() || owner.isEmpty()) continue;
+                String label = item.optString("label", "").trim();
+                if (label.isEmpty()) label = Integer.toString(item.optInt("number", i + 1));
+                tabs.add(new OysterHerdrTabItem(id, owner, label,
+                    item.optString("agent_status", "unknown")));
+            }
+            ArrayList<String> paneIds = new ArrayList<>();
+            for (int i = 0; i < paneJson.length(); i++) {
+                JSONObject item = paneJson.optJSONObject(i);
+                if (item != null && !item.optString("pane_id", "").isEmpty())
+                    paneIds.add(item.optString("pane_id"));
+            }
+            if (workspaces.isEmpty()) throw new IllegalArgumentException("Empty Herdr session");
+            if (profile != null) startHerdrEvents(handle, store, profile, paneIds);
+            mCompanionHandler.post(() -> {
+                TerminalSession current = getCurrentSession();
+                if (current != null && handle.equals(current.mHandle) && mHerdrBar != null) {
+                    mHerdrBar.show(workspaces, tabs, workspaceId, tabId);
+                }
+            });
+        } catch (Exception ignored) {
+            hideHerdr(handle);
+        }
+    }
+
+    private void hideHerdr(String handle) {
+        mCompanionHandler.post(() -> {
+            TerminalSession current = getCurrentSession();
+            if (current != null && handle.equals(current.mHandle) && mHerdrBar != null) {
+                mHerdrBar.hide();
+            }
+        });
+    }
+
+    private synchronized void startHerdrEvents(String handle, SshProfileStore store, SshProfile profile,
+                                               List<String> paneIds) {
+        if (!handle.equals(mHerdrTargetHandle)) return;
+        String paneSignature = android.text.TextUtils.join("\n", paneIds);
+        if (handle.equals(mHerdrEventHandle) && mHerdrEventProcess != null &&
+            paneSignature.equals(mHerdrEventPanes) && !hasExited(mHerdrEventProcess)) return;
+        stopHerdrEvents();
+
+        String bridge = "import os,selectors,socket,sys\n" +
+            "path=os.path.join(os.environ.get('XDG_CONFIG_HOME',os.path.expanduser('~/.config')),'herdr','herdr.sock')\n" +
+            "sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\n" +
+            "sock.connect(path)\n" +
+            "source=sys.stdin.buffer\n" +
+            "sink=sys.stdout.buffer\n" +
+            "selector=selectors.DefaultSelector()\n" +
+            "selector.register(sock,selectors.EVENT_READ)\n" +
+            "selector.register(source,selectors.EVENT_READ)\n" +
+            "while True:\n" +
+            " for key,_ in selector.select():\n" +
+            "  data=sock.recv(65536) if key.fileobj is sock else source.read1(65536)\n" +
+            "  if not data: raise SystemExit\n" +
+            "  if key.fileobj is sock: sink.write(data); sink.flush()\n" +
+            "  else: sock.sendall(data)\n";
+        String remote = "if command -v python3 >/dev/null 2>&1; then exec python3 -u -c " +
+            shellQuote(bridge) + "; elif command -v nc >/dev/null 2>&1; then " +
+            "exec nc -U \"$HOME/.config/herdr/herdr.sock\"; fi; exit 127";
+        ArrayList<String> command = buildSshCommand(store, profile);
+        if (command == null) return;
+        command.add(remote);
+        try {
+            Process process = termuxProcessBuilder(command).redirectErrorStream(true).start();
+            JSONArray subscriptions = new JSONArray();
+            String[] eventTypes = {"workspace.created", "workspace.updated", "workspace.renamed",
+                "workspace.closed", "workspace.focused", "tab.created", "tab.closed", "tab.focused",
+                "tab.renamed", "tab.moved", "pane.updated", "pane.exited", "pane.agent_detected",
+                "pane.created", "pane.closed"};
+            for (String type : eventTypes) subscriptions.put(new JSONObject().put("type", type));
+            for (String paneId : paneIds) subscriptions.put(new JSONObject()
+                .put("type", "pane.agent_status_changed").put("pane_id", paneId));
+            JSONObject request = new JSONObject().put("id", "oyster-events")
+                .put("method", "events.subscribe")
+                .put("params", new JSONObject().put("subscriptions", subscriptions));
+            process.getOutputStream().write((request.toString() + "\n")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            process.getOutputStream().flush();
+            mHerdrEventProcess = process;
+            mHerdrEventHandle = handle;
+            mHerdrEventPanes = paneSignature;
+            new Thread(() -> readHerdrEvents(handle, process), "Oyster Herdr events").start();
+        } catch (Exception ignored) {}
+    }
+
+    private void readHerdrEvents(String handle, Process process) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+            String line;
+            boolean subscribed = false;
+            while ((line = reader.readLine()) != null) {
+                if (!subscribed) {
+                    if (line.contains("\"id\":\"oyster-events\"") && line.contains("\"result\""))
+                        subscribed = true;
+                    else Logger.logWarn(LOG_TAG, "Herdr event bridge: " + line);
+                    continue;
+                }
+                scheduleHerdrEventRefresh(handle);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (!hasExited(process)) process.destroy();
+            synchronized (this) {
+                if (mHerdrEventProcess == process) {
+                    mHerdrEventProcess = null;
+                    mHerdrEventHandle = null;
+                    mHerdrEventPanes = null;
+                }
+            }
+        }
+    }
+
+    private void scheduleHerdrEventRefresh(String handle) {
+        mCompanionHandler.post(() -> {
+            if (mPendingHerdrEventRefresh != null)
+                mCompanionHandler.removeCallbacks(mPendingHerdrEventRefresh);
+            mPendingHerdrEventRefresh = () -> {
+                TerminalSession current = getCurrentSession();
+                if (current != null && handle.equals(current.mHandle)) detectHerdr(current, true);
+            };
+            mCompanionHandler.postDelayed(mPendingHerdrEventRefresh, 200);
+        });
+    }
+
+    private synchronized void stopHerdrEvents() {
+        Process process = mHerdrEventProcess;
+        mHerdrEventProcess = null;
+        mHerdrEventHandle = null;
+        mHerdrEventPanes = null;
+        if (process != null) process.destroy();
     }
 
     private void detectCompanion(TerminalSession session, boolean force) {
@@ -1014,6 +1252,14 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
     @Nullable
     private String runSshCommand(SshProfileStore store, SshProfile profile, String remoteCommand) {
+        ArrayList<String> command = buildSshCommand(store, profile);
+        if (command == null) return null;
+        command.add(remoteCommand);
+        return runCommand(command);
+    }
+
+    @Nullable
+    private static ArrayList<String> buildSshCommand(SshProfileStore store, SshProfile profile) {
         SshProfileStore.SshCommand base = store.buildCommand(profile);
         String[] baseArguments = base.getArguments();
         if (baseArguments.length == 0) return null;
@@ -1022,17 +1268,43 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         command.addAll(Arrays.asList(baseArguments).subList(0, baseArguments.length - 1));
         command.addAll(Arrays.asList("-o", "BatchMode=yes", "-o", "ConnectTimeout=6"));
         command.add(baseArguments[baseArguments.length - 1]);
-        command.add(remoteCommand);
+        return command;
+    }
+
+    @Nullable
+    private String runHerdrCommand(@Nullable SshProfileStore store, @Nullable SshProfile profile,
+                                   String... arguments) {
+        if (profile == null) {
+            ArrayList<String> command = new ArrayList<>();
+            command.add(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/herdr");
+            command.addAll(Arrays.asList(arguments));
+            return runCommand(command);
+        }
+        if (store == null) return null;
+        StringBuilder remote = new StringBuilder("h=$(command -v herdr 2>/dev/null); " +
+            "[ -n \"$h\" ] || h=\"$HOME/.local/bin/herdr\"; " +
+            "[ -x \"$h\" ] || exit 127; \"$h\"");
+        for (String argument : arguments) remote.append(' ').append(shellQuote(argument));
+        return runSshCommand(store, profile, remote.toString());
+    }
+
+    @Nullable
+    private static String runCommand(List<String> command) {
         try {
             Process process = termuxProcessBuilder(command).redirectErrorStream(true).start();
             StringBuilder output = new StringBuilder();
+            boolean overflow = false;
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
-                String line;
-                while ((line = reader.readLine()) != null && output.length() < 65536)
-                    output.append(line).append('\n');
+                char[] buffer = new char[8192];
+                int read;
+                while ((read = reader.read(buffer)) != -1) {
+                    int remaining = 1048576 - output.length();
+                    if (remaining > 0) output.append(buffer, 0, Math.min(read, remaining));
+                    if (read > remaining) overflow = true;
+                }
             }
             process.waitFor();
-            return process.exitValue() == 0 ? output.toString() : null;
+            return process.exitValue() == 0 && !overflow ? output.toString() : null;
         } catch (Exception ignored) {
             return null;
         }
@@ -1457,6 +1729,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     /** Build the top Material tab strip from the same sessions used by the legacy drawer. */
     private void setSessionTabsView() {
         mSessionTabs = findViewById(R.id.terminal_top_bar);
+        mHerdrBar = findViewById(R.id.oyster_herdr_bar);
         mSessionPicker = findViewById(R.id.oyster_session_picker);
         mSessionTabs.setOnSettingsClickListener(this::openSettings);
         mSessionTabs.setOnNewSessionListener(this::showNewSessionMenu);
@@ -1470,6 +1743,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             if (termuxSession != null)
                 mTermuxTerminalSessionActivityClient.renameSession(termuxSession.getTerminalSession());
         });
+        mHerdrBar.setOnWorkspaceSelectedListener(id -> focusHerdr("workspace", id));
+        mHerdrBar.setOnTabSelectedListener(id -> focusHerdr("tab", id));
         refreshSessionTabs();
     }
 

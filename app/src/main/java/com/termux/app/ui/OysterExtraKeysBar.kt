@@ -222,7 +222,7 @@ class OysterExtraKeysBar @JvmOverloads constructor(
                 color = edgeColor,
             ) {
                 Row(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     FilledTonalIconButton(onClick = { filesClickListener?.onFilesClick() }) {
@@ -304,8 +304,8 @@ class OysterExtraKeysBar @JvmOverloads constructor(
                             LazyRow(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 items(buttons.size, key = { defaultButtons.indexOf(buttons[it]) }) { index ->
@@ -402,7 +402,7 @@ private fun ExtraKeyChip(
         else MaterialTheme.colorScheme.onSurface
 
     Surface(
-        modifier = Modifier.height(36.dp)
+        modifier = Modifier.height(34.dp)
             .pointerInput(repetitive) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -447,7 +447,7 @@ private fun ExtraKeyChip(
                     onLongClickLabel = if (repetitive) null else keyOptionsLabel,
                     onLongClick = { if (repetitive) repeating = true else onLongClick() },
                 )
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
             if (icon != null) Icon(
